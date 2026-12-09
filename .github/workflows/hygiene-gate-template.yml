@@ -25,7 +25,7 @@ jobs:
 
           SKIP_NAMES = {"uv.lock", "Cargo.lock", "package-lock.json", "poetry.lock"}
           SKIP_PREFIXES = (".git/",)
-          ALLOWED_HOME_USERS = {"runner", "app", "vscode", "nonroot", "alos", "ubuntu", "user"}
+          ALLOWED_HOME_USERS = {"runner", "app", "vscode", "nonroot", "alos", "ubuntu", "user", "node"}
           ALLOWED_EMAIL_EXACT = {
               "noreply@github.com",
               "noreply@anthropic.com",
@@ -43,7 +43,7 @@ jobs:
           RE_WSL_MNT = re.compile(r"/mnt/[a-z]/")
           RE_FILE_URI = re.compile(r"file:///")
           RE_HOSTNAME = re.compile(r"(?i)\bfoxgaming\b|\b[a-z0-9-]+\.local\b")
-          RE_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+          RE_EMAIL = re.compile(r"(?<![A-Za-z0-9_.\\])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
           tracked = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\x00")
           violations = []
@@ -82,7 +82,12 @@ jobs:
                       violations.append(f"{rel}:{idx}: local/workstation hostname")
                   for m in RE_EMAIL.finditer(line):
                       email = m.group(0).lower()
-                      if email in ALLOWED_EMAIL_EXACT or email.endswith(ALLOWED_EMAIL_SUFFIXES):
+                      domain = email.partition("@")[2]
+                      if (
+                          email in ALLOWED_EMAIL_EXACT
+                          or email.endswith(ALLOWED_EMAIL_SUFFIXES)
+                          or domain.startswith(("icontract.", "pytest."))
+                      ):
                           continue
                       violations.append(f"{rel}:{idx}: non-allowlisted email '{email}'")
 
