@@ -1,0 +1,115 @@
+name: Hygiene & Secret Gate Template
+
+on:
+  workflow_call:
+
+concurrency:
+  group: hygiene-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene-scan:
+    name: Hygiene Gate (Paths, Hostnames, Emails)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Scan tracked files for workstation paths, hostnames, and non-allowlisted emails
+        shell: python3 {0}
+        run: |
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          SKIP_NAMES = {"uv.lock", "Cargo.lock", "package-lock.json", "poetry.lock"}
+          SKIP_PREFIXES = (".git/",)
+          ALLOWED_HOME_USERS = {"runner", "app", "vscode", "nonroot", "alos", "ubuntu", "user", "node"}
+          ALLOWED_EMAIL_EXACT = {
+              "noreply@github.com",
+              "noreply@anthropic.com",
+          }
+          ALLOWED_EMAIL_SUFFIXES = (
+              "@users.noreply.github.com",
+              "@example.com",
+              "@example.org",
+              "@example.net",
+          )
+
+          RE_UNIX_USERS = re.compile(r"/Users/([A-Za-z0-9._-]+)")
+          RE_UNIX_HOME = re.compile(r"/home/([A-Za-z0-9._-]+)")
+          RE_WIN_USERS = re.compile(r"[A-Za-z]:\\Users\\([A-Za-z0-9._<>-]+)")
+          RE_WSL_MNT = re.compile(r"/mnt/[a-z]/")
+          RE_FILE_URI = re.compile(r"file:///")
+          RE_HOSTNAME = re.compile(r"(?i)\bfoxgaming\b|\b[a-z0-9-]+\.local\b")
+          RE_EMAIL = re.compile(r"(?<![A-Za-z0-9_.\\])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+          tracked = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\x00")
+          violations = []
+
+          for raw_path in tracked:
+              if not raw_path:
+                  continue
+              rel = raw_path.decode("utf-8", errors="replace")
+              if rel.startswith(SKIP_PREFIXES) or pathlib.Path(rel).name in SKIP_NAMES:
+                  continue
+              if rel == ".github/workflows/hygiene-gate-template.yml" or rel.endswith("check_hygiene.py"):
+                  continue
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  continue
+              data = p.read_bytes()
+              if b"\x00" in data:
+                  continue
+              for idx, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+                  if "hygiene: allow" in line:
+                      continue
+                  for m in RE_UNIX_USERS.finditer(line):
+                      if m.group(1).lower() not in {"user", "<user>", "username"}:
+                          violations.append(f"{rel}:{idx}: macOS/Unix user path '{m.group(0)}'")
+                  for m in RE_UNIX_HOME.finditer(line):
+                      if m.group(1).lower() not in ALLOWED_HOME_USERS:
+                          violations.append(f"{rel}:{idx}: workstation /home path '{m.group(0)}'")
+                  for m in RE_WIN_USERS.finditer(line):
+                      if m.group(1).lower() not in {"user", "<user>", "username"}:
+                          violations.append(f"{rel}:{idx}: Windows user path '{m.group(0)}'")
+                  if RE_WSL_MNT.search(line):
+                      violations.append(f"{rel}:{idx}: WSL mount path")
+                  if RE_FILE_URI.search(line):
+                      violations.append(f"{rel}:{idx}: local file:/// URI")
+                  if RE_HOSTNAME.search(line):
+                      violations.append(f"{rel}:{idx}: local/workstation hostname")
+                  for m in RE_EMAIL.finditer(line):
+                      email = m.group(0).lower()
+                      domain = email.partition("@")[2]
+                      if (
+                          email in ALLOWED_EMAIL_EXACT
+                          or email.endswith(ALLOWED_EMAIL_SUFFIXES)
+                          or domain.startswith(("icontract.", "pytest."))
+                      ):
+                          continue
+                      violations.append(f"{rel}:{idx}: non-allowlisted email '{email}'")
+
+          if violations:
+              print("Hygiene gate failed with violations:")
+              for v in violations:
+                  print(f"  - {v}")
+              sys.exit(1)
+          print("Hygiene gate passed: 0 violations.")
+
+  gitleaks:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v2.3.8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
